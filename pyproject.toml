@@ -1,0 +1,75 @@
+[build-system]
+requires = ["setuptools>=45", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "confluence-knowledge-base-qa"
+version = "1.0.0"
+description = "AI-powered Confluence Knowledge Base QA system using GitHub Copilot CLI and RAG"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+authors = [
+    {name = "Hemanth Gadavajhala", email = "support@your-domain.com"}
+]
+keywords = ["confluence", "qa", "rag", "github-copilot", "knowledge-base", "ai"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+]
+
+dependencies = [
+    "fastapi>=0.104.0",
+    "uvicorn[standard]>=0.24.0",
+    "pydantic>=2.0.0",
+    "streamlit>=1.28.0",
+    "sentence-transformers>=2.2.2",
+    "requests>=2.31.0",
+    "beautifulsoup4>=4.12.0",
+    "langchain==0.3.27",
+    "langchain-community==0.3.27",
+    "python-dotenv>=1.0.0",
+    "atlassian-python-api>=3.41.0"
+]
+
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4.0",
+    "pytest-asyncio>=0.21.0",
+    "pytest-cov>=4.1.0",
+    "black>=23.9.0",
+    "isort>=5.12.0",
+    "flake8>=6.1.0",
+]
+
+[project.scripts]
+confluence-qa-api = "src.api.main:main"
+
+[tool.setuptools]
+package-dir = {"" = "."}
+packages = ["src", "src.agent", "src.api", "src.config", "src.frontend"]
+
+[tool.setuptools.package-data]
+"*" = ["*.md", "*.txt", "*.yml", "*.yaml"]
+
+[tool.black]
+line-length = 120
+target-version = ['py39', 'py310', 'py311']
+include = '\.pyi?$'
+
+[tool.isort]
+profile = "black"
+line_length = 120
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "-v --cov=src --cov-report=term-missing --cov-report=html"
