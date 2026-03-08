@@ -5,14 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "confluence-knowledge-base-qa"
 version = "1.0.0"
-description = "AI-powered Confluence Knowledge Base QA system using GitHub Copilot CLI and RAG"
+description = "AI-powered Confluence Knowledge Base QA system using GitHub Copilot SDK and RAG"
 readme = "README.md"
 requires-python = ">=3.9"
 license = {text = "MIT"}
 authors = [
     {name = "Hemanth Gadavajhala", email = "support@your-domain.com"}
 ]
-keywords = ["confluence", "qa", "rag", "github-copilot", "knowledge-base", "ai"]
+keywords = ["confluence", "qa", "rag", "github-copilot", "copilot-sdk", "knowledge-base", "ai"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -31,10 +31,11 @@ dependencies = [
     "sentence-transformers>=2.2.2",
     "requests>=2.31.0",
     "beautifulsoup4>=4.12.0",
-    "langchain==0.3.27",
-    "langchain-community==0.3.27",
+    "langchain>=0.3.27",
+    "langchain-community>=0.3.27",
     "python-dotenv>=1.0.0",
-    "atlassian-python-api>=3.41.0"
+    "atlassian-python-api>=3.41.0",
+    "github-copilot-sdk",
 ]
 
 

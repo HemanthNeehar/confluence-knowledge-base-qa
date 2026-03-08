@@ -13,8 +13,9 @@ class Settings(BaseModel):
     atlassian_username: str = os.getenv("ATLASSIAN_USERNAME", "")
     atlassian_api_token: str = os.getenv("ATLASSIAN_API_TOKEN", "")
     
-    # GitHub Copilot Configuration
-    use_copilot_cli: bool = os.getenv("USE_COPILOT_CLI", "true").lower() == "true"
+    # GitHub Copilot SDK Configuration
+    # Supports both USE_COPILOT_SDK (new) and USE_COPILOT_CLI (legacy) env vars
+    use_copilot_sdk: bool = os.getenv("USE_COPILOT_SDK", os.getenv("USE_COPILOT_CLI", "true")).lower() == "true"
     copilot_timeout: int = int(os.getenv("COPILOT_TIMEOUT", "30"))
     
     # Python Architecture Detection (32-bit vs 64-bit)

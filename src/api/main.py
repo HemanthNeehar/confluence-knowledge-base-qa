@@ -3,13 +3,25 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import List, Dict, Any, Optional
 import logging
-import subprocess
+import asyncio
 import json
 import os
 import sys
 import re
 import requests
 from bs4 import BeautifulSoup
+from pathlib import Path
+from contextlib import asynccontextmanager
+
+# GitHub Copilot SDK
+try:
+    from copilot import CopilotClient
+    from copilot.generated.session_events import SessionEventType
+    COPILOT_SDK_AVAILABLE = True
+except ImportError:
+    COPILOT_SDK_AVAILABLE = False
+    CopilotClient = None
+    SessionEventType = None
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
@@ -20,7 +32,7 @@ from src.agent.confluence_retriever import ConfluenceRetriever
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="Confluence Knowledge Base QA", version="1.0.0")
+app = FastAPI(title="Confluence Knowledge Base QA", version="2.0.0")
 
 # Add CORS middleware
 app.add_middleware(
@@ -42,6 +54,69 @@ try:
 except Exception as e:
     logger.error(f"Failed to initialize Confluence retriever: {str(e)}")
     confluence_retriever = None
+
+# Initialize Copilot SDK client (singleton, reused across requests)
+copilot_client: Optional[Any] = None
+copilot_client_lock = asyncio.Lock()
+
+def _find_copilot_cli() -> str:
+        """Find the Copilot CLI executable path."""
+        possible_paths = [
+            Path(os.path.expanduser("~/.local/bin/copilot")),
+            Path(os.path.expanduser("~/AppData/Roaming/Code/User/globalStorage/github.copilot-chat/copilotCli/copilot.bat")),
+            Path(os.path.expanduser("~/AppData/Roaming/npm/copilot.cmd")),
+        ]
+        
+        for path in possible_paths:
+            if path.exists():
+                return str(path)
+        
+        return "copilot"  # Fallback to PATH lookup
+
+async def get_copilot_client():
+    """Get or create the Copilot SDK client singleton.
+    
+    The CopilotClient manages the Copilot CLI process lifecycle automatically
+    via JSON-RPC. It handles auth, model management, and session management.
+    """
+    global copilot_client
+    
+    if not COPILOT_SDK_AVAILABLE:
+        logger.warning("GitHub Copilot SDK not available. Install with: pip install github-copilot-sdk")
+        return None
+    
+    async with copilot_client_lock:
+        if copilot_client is None:
+            try:
+                cli_path = _find_copilot_cli()
+                client = CopilotClient({"cli_path": cli_path})
+
+                await client.start()
+                copilot_client = client
+                logger.info("✅ GitHub Copilot SDK client initialized successfully")
+            except FileNotFoundError:
+                logger.error("🚫 Copilot CLI not found. The SDK requires the Copilot CLI installed in PATH.")
+                logger.error("   Install it: Follow https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli")
+                return None
+            except Exception as e:
+                logger.error(f"❌ Failed to initialize Copilot SDK client: {str(e)}")
+                return None
+        return copilot_client
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup: code runs before app starts
+    yield
+    # Shutdown: code runs after app stops
+    global copilot_client
+    if copilot_client is not None:
+        try:
+            await copilot_client.stop()
+            logger.info("✅ Copilot SDK client stopped gracefully")
+        except Exception as e:
+            logger.warning(f"Error stopping Copilot SDK client: {str(e)}")
+        finally:
+            copilot_client = None
 
 # Pydantic models
 class QueryRequest(BaseModel):
@@ -600,7 +675,7 @@ async def summarize_documents(request: Optional[SummarizeRequest] = None):
         # Log context size for debugging
         logger.info(f"Summarizing top {max_docs} documents, total context: {len(context)} chars")
         
-        # Use Copilot CLI or subprocess to generate summary
+        # Use Copilot SDK to generate summary
         # For single document: just summarize without query context
         # For multiple documents: include query for relevance filtering
         if is_single_doc:
@@ -782,7 +857,14 @@ async def get_cache_stats():
     }
 
 async def generate_llm_response(prompt: str, task_type: str, single_doc_context: str = None, single_doc_info: Dict[str, str] = None) -> str:
-    """Generate response using GitHub Copilot CLI - EXACT approach that works in terminal.
+    """Generate response using GitHub Copilot SDK Python client.
+    
+    Uses the `github-copilot-sdk` library to communicate with Copilot CLI 
+    via JSON-RPC (instead of raw subprocess calls). The SDK handles:
+    - CLI process lifecycle management
+    - Authentication and session management
+    - Model routing and response streaming
+    - Structured response data (no CLI artifacts to clean)
     
     Args:
         prompt: The prompt to send to LLM
@@ -791,169 +873,140 @@ async def generate_llm_response(prompt: str, task_type: str, single_doc_context:
         single_doc_info: Optional dict with single doc info (title, url, space) for fallback links
     """
     try:
-        # Use EXACT format that worked in terminal command
-        # "DO NOT access any files. SUMMARIZE: ... FOR QUERY: ..."
+        # Build the full prompt based on task type
         if task_type == "summarize":
-            # Extract query and documents from the prompt
             if "Query:" in prompt and "Documents:" in prompt:
-                # Multi-document summarization with query context
                 query_part = prompt.split("Query: ")[1].split(". Documents:")[0]
                 docs_part = prompt.split("Documents: ", 1)[-1]
-                # EXACT format from working terminal command with NO abbreviation expansion
                 full_prompt = f"DO NOT access any files. DO NOT expand abbreviations or acronyms. SUMMARIZE: {docs_part} FOR QUERY: {query_part}"
             elif "Documents:" in prompt:
-                # Single document summarization without query context
                 docs_part = prompt.split("Documents: ", 1)[-1]
-                # Just summarize the document content, no query filtering
                 full_prompt = f"DO NOT access any files. DO NOT expand abbreviations or acronyms. SUMMARIZE: {docs_part}"
             else:
-                # Fallback
                 full_prompt = f"DO NOT access any files. DO NOT expand abbreviations or acronyms. SUMMARIZE: {prompt}"
 
         elif task_type == "follow_up":
-            # Use the same format for follow-up questions with NO abbreviation expansion
             if "Question:" in prompt and "Context:" in prompt:
                 question_part = prompt.split("Question: ")[1].split(". Context:")[0]
                 context_part = prompt.split("Context: ", 1)[-1]
-                # EXACT format from working terminal command with NO abbreviation expansion
                 full_prompt = f"DO NOT access any files. DO NOT expand abbreviations or acronyms. ANSWER QUERY: {question_part} USING CONTEXT: {context_part}"
             else:
                 full_prompt = f"DO NOT access any files. DO NOT expand abbreviations or acronyms. ANSWER: {prompt}"
-        
         else:
             full_prompt = prompt
         
-        # Clean the full prompt before logging (remove junk markers for clean logs)
+        # Clean the full prompt before logging (remove junk markers)
         clean_full_prompt = full_prompt.replace('@@@hl@@@', '').replace('@@@endhl@@@', '')
         
         logger.info(f"Prompt length: {len(clean_full_prompt)} chars")
         logger.info(f"Prompt preview: {clean_full_prompt[:200]}...")
         
-        # Use the WORKING approach from JIRA summarizer - simple direct subprocess call
-        # On Windows, use copilot.cmd to ensure it's found
-        copilot_cmd = 'copilot.cmd' if os.name == 'nt' else 'copilot'
+        # Get the Copilot SDK client
+        client = await get_copilot_client()
+        if client is None:
+            logger.warning("⚠️ Copilot SDK client not available, using fallback")
+            return generate_fallback_response(prompt, task_type, single_doc_context, single_doc_info)
         
         # Tiered model selection strategy for optimal cost and performance
         # Claude Haiku 4.5: Primary model (80% cheaper, fast, great for QA tasks)
         # Claude Sonnet 4.5: First fallback (more capable for complex cases)
         # GPT-5: Secondary fallback (diversity)
         # Claude Sonnet 4: Final fallback (compatibility)
-        copilot_methods = [
-            {"name": "claude-haiku-4.5", "model": "claude-haiku-4.5"},  # Primary: Fast & cheap ⭐
-            {"name": "claude-sonnet-4.5", "model": "claude-sonnet-4.5"},  # Fallback: More capable
-            {"name": "gpt-5", "model": "gpt-5"},  # Secondary fallback
-            {"name": "claude-sonnet-4", "model": "claude-sonnet-4"}  # Final fallback
+        copilot_models = [
+            {"name": "claude-haiku-4.5", "model": "claude-haiku-4.5"},   # Primary: Fast & cheap ⭐
+            {"name": "claude-sonnet-4.5", "model": "claude-sonnet-4.5"}, # Fallback: More capable
+            {"name": "gpt-5", "model": "gpt-5"},                       # Secondary fallback
+            {"name": "claude-sonnet-4", "model": "claude-sonnet-4"}     # Final fallback
         ]
         
-        for method_info in copilot_methods:
+        for model_info in copilot_models:
+            session = None
             try:
-                logger.info(f"Trying {method_info['name']}...")
+                logger.info(f"Trying {model_info['name']} via Copilot SDK...")
                 
-                # Clean the prompt to avoid command-line issues
-                # Replace problematic characters that could break Windows command line
-                safe_prompt = full_prompt.replace('"', "'").replace('\r', ' ').replace('\n', ' ')
+                # Create a session with the selected model
+                # The SDK communicates with Copilot CLI in server mode via JSON-RPC
+                session = await client.create_session({
+                    "model": model_info["model"],
+                })
                 
-                # For very long prompts (>8000 chars), we need to handle Windows CMD limit
-                # Windows command line has ~8191 char limit for the entire command
-                # Account for: copilot.cmd + flags + model name ≈ 100 chars
-                # So safe limit for prompt content is ~8000 chars
-                if len(safe_prompt) > 8000:
-                    # Truncate content while preserving structure
-                    logger.warning(f"Prompt too long ({len(safe_prompt)} chars), truncating to 8000 chars")
-                    safe_prompt = safe_prompt[:8000] + "... [content truncated due to length]"
-                
-                result = subprocess.run(
-                    [copilot_cmd, '-p', safe_prompt, '--model', method_info['model'],
-                     '--no-color', '--no-custom-instructions',
-                     '--deny-tool', 'read', '--deny-tool', 'list', '--deny-tool', 'write'],
-                    capture_output=True,
-                    text=True,
-                    encoding='utf-8',
-                    timeout=settings.copilot_timeout,
-                    check=False,
-                    shell=False
+                # Send prompt and wait for complete response
+                # SDK handles streaming/buffering internally with send_and_wait
+                response = await asyncio.wait_for(
+                    session.send_and_wait({"prompt": clean_full_prompt}),
+                    timeout=settings.copilot_timeout
                 )
                 
-                # Safely handle stdout that might be None
-                stdout_text = result.stdout if result.stdout else ""
-                stderr_text = result.stderr if result.stderr else ""
+                # Extract response content from SDK structured response
+                response_text = ""
+                if response and hasattr(response, 'data') and hasattr(response.data, 'content'):
+                    response_text = response.data.content or ""
+                elif response and isinstance(response, dict):
+                    response_text = response.get('data', {}).get('content', '')
                 
-                if result.returncode == 0 and stdout_text.strip():
-                    response_text = stdout_text.strip()
-                    if len(response_text)>300:
-                        logger.info(f'Raw response from {method_info["name"]}: {response_text[:300]}...')
+                if response_text and response_text.strip():
+                    response_text = response_text.strip()
+                    
+                    if len(response_text) > 300:
+                        logger.info(f'Response from {model_info["name"]}: {response_text[:300]}...')
                     else:
-                        logger.info(f'Raw response from {method_info["name"]}: {response_text}')
-
-                    # Enhanced detection of unhelpful responses
+                        logger.info(f'Response from {model_info["name"]}: {response_text}')
+                    
+                    # Validate response quality
                     unhelpful_indicators = [
                         "explanation not readily available",
-                        "suggestion not readily available", 
+                        "suggestion not readily available",
                         "i don't have enough information",
                         "cannot provide",
                         "please revise for better results",
-                        "surprises and mistakes are possible",  # Part of welcome message
-                        "error:",
-                        "failed to",
-                        "command not found",
-                        "i don't have access",  # Model claiming no access
+                        "i don't have access",
                         "cannot access",
                         "unable to read",
-                        "file not found",  # File reading issues
-                        "i'll read the file",  # Trying to read file (should never happen with our fix)
-                        "let me read the file",
-                        "get-content",  # PowerShell commands
-                        "powershell 6+ (pwsh) is not available",  # PowerShell error
-                        "exited with error"  # Command execution error
+                        "file not found",
                     ]
                     
-                    # Check if response is actually helpful
                     is_unhelpful = any(indicator in response_text.lower() for indicator in unhelpful_indicators)
-                    # Clean text first before checking length (removes metadata)
-                    cleaned_preview = clean_response_text(response_text)
-                    is_too_short = len(cleaned_preview.strip()) < 50
+                    # SDK responses are cleaner, but still apply light cleaning for encoding issues
+                    cleaned_response = clean_response_text(response_text)
+                    is_too_short = len(cleaned_response.strip()) < 50
                     
                     if not is_unhelpful and not is_too_short:
-                        logger.info(f"✅ Got successful response from {method_info['name']}")
-                        logger.info(f"Response length: {len(response_text)} characters")
-                        return clean_response_text(response_text)
+                        logger.info(f"✅ Got successful response from {model_info['name']} via Copilot SDK")
+                        logger.info(f"Response length: {len(cleaned_response)} characters")
+                        return cleaned_response
                     else:
-                        logger.warning(f"❌ {method_info['name']} returned unhelpful response: {response_text[:200]}...")
+                        logger.warning(f"❌ {model_info['name']} returned unhelpful response: {response_text[:200]}...")
                         continue
                 else:
-                    error_output = stderr_text.strip() if stderr_text else "No error output"
-                    logger.warning(f"❌ {method_info['name']} failed with return code {result.returncode}")
-                    logger.warning(f"Error: {error_output[:200]}")
+                    logger.warning(f"❌ {model_info['name']} returned empty response")
                     continue
-                        
-            except subprocess.TimeoutExpired:
-                logger.warning(f"⏱️ {method_info['name']} timed out after {settings.copilot_timeout}s")
-                # OPTIMIZATION: If one model times out, all others will too (connectivity issue)
-                # Skip remaining models and go straight to fallback to save user 3-4 minutes
-                logger.warning("⚡ Timeout detected - skipping remaining models and using fallback (likely Copilot connectivity issue)")
-                raise subprocess.TimeoutExpired(method_info['model'], settings.copilot_timeout)
+            
+            except asyncio.TimeoutError:
+                logger.warning(f"⏱️ {model_info['name']} timed out after {settings.copilot_timeout}s")
+                # If one model times out, likely all will too (connectivity issue)
+                logger.warning("⚡ Timeout detected - skipping remaining models and using fallback")
+                break
             except FileNotFoundError:
-                logger.warning(f"🚫 {method_info['name']} command not found")
-                # File not found means CLI isn't installed - skip all models
+                logger.warning(f"🚫 Copilot CLI not found for {model_info['name']}")
                 logger.warning("⚡ Copilot CLI not found - skipping remaining models")
-                raise FileNotFoundError("Copilot CLI not available")
+                break
             except Exception as e:
-                logger.warning(f"❌ {method_info['name']} failed: {str(e)}")
-                # For other errors (not timeout/missing CLI), continue trying other models
+                logger.warning(f"❌ {model_info['name']} failed: {str(e)}")
                 continue
+            finally:
+                # Clean up the session after each attempt
+                if session is not None:
+                    try:
+                        await session.destroy()
+                    except Exception:
+                        pass
         
-        # This point should not be reached, but if it is, fall through to next method
-        raise subprocess.CalledProcessError(1, "gh copilot explain")
-                    
-    except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired) as copilot_error:
-        logger.warning(f"⚠️ GitHub Copilot CLI not available or failed: {str(copilot_error)}")
-        
-        # Final fallback - basic response
-        logger.warning("All Copilot methods exhausted, using basic document extraction fallback")
+        # All models exhausted - use fallback
+        logger.warning("All Copilot SDK models exhausted, using basic document extraction fallback")
         return generate_fallback_response(prompt, task_type, single_doc_context, single_doc_info)
-    
+                    
     except Exception as e:
-        logger.error(f"Error generating LLM response: {str(e)}")
+        logger.error(f"Error generating LLM response via Copilot SDK: {str(e)}")
         return generate_fallback_response(prompt, task_type, single_doc_context, single_doc_info)
 
 def generate_fallback_response(prompt: str, task_type: str, single_doc_context: str = None, single_doc_info: Dict[str, str] = None) -> str:
@@ -1022,7 +1075,7 @@ def generate_fallback_response(prompt: str, task_type: str, single_doc_context: 
             
             summary_parts.extend([
                 "---",
-                "⚠️ **Note**: This is a basic extraction due to GitHub Copilot CLI connectivity issues.",
+                "⚠️ **Note**: This is a basic extraction due to GitHub Copilot service connectivity issues.",
                 "**Troubleshooting**: The issue appears to be with GitHub Copilot service returning 'Explanation not readily available'.",
                 "**Solutions**:",
                 "• Wait a few minutes and try again (possible rate limiting)",
@@ -1037,7 +1090,7 @@ def generate_fallback_response(prompt: str, task_type: str, single_doc_context: 
             context_info = [
                 f"**📚 CONTEXT FROM {len(documents)} DOCUMENTS**",
                 "",
-                "I found the following relevant documents but cannot provide AI analysis due to GitHub Copilot CLI issues:",
+                "I found the following relevant documents but cannot provide AI analysis due to GitHub Copilot service issues:",
                 ""
             ]
             
@@ -1051,7 +1104,7 @@ def generate_fallback_response(prompt: str, task_type: str, single_doc_context: 
                 "",
                 "**Please check these documents directly for detailed information.**",
                 "",
-                "⚠️ **GitHub Copilot CLI Issue**: Service returning 'Explanation not readily available'",
+                "⚠️ **GitHub Copilot Issue**: Service returning 'Explanation not readily available'",
                 "Try again in a few minutes."
             ])
             
@@ -1061,7 +1114,7 @@ def generate_fallback_response(prompt: str, task_type: str, single_doc_context: 
     fallback_responses = {
         "summarize": """**⚠️ LLM Service Unavailable**
 
-GitHub Copilot CLI is currently returning "Explanation not readily available" responses.
+GitHub Copilot service is currently returning "Explanation not readily available" responses.
 
 **Possible causes:**
 • Rate limiting from GitHub Copilot service
@@ -1075,16 +1128,16 @@ GitHub Copilot CLI is currently returning "Explanation not readily available" re
 
         "follow_up": """**⚠️ Unable to process follow-up question**
 
-GitHub Copilot CLI connectivity issue detected.
+GitHub Copilot service connectivity issue detected.
 
 **Please try:**
 1. Waiting a few minutes (possible rate limiting)
 2. Refreshing authentication: `gh auth refresh`""",
 
-        "search": "GitHub Copilot CLI service issue detected. Please check authentication and try again."
+        "search": "GitHub Copilot service issue detected. Please check authentication and try again."
     }
     
-    return fallback_responses.get(task_type, "LLM service temporarily unavailable due to GitHub Copilot CLI connectivity issues.")
+    return fallback_responses.get(task_type, "LLM service temporarily unavailable due to GitHub Copilot connectivity issues.")
 
 if __name__ == "__main__":
     import uvicorn

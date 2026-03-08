@@ -1,13 +1,13 @@
 # Confluence Knowledge Base QA
 
 ## Summary
-An intelligent web application that leverages FastAPI, Streamlit, and GitHub Copilot CLI to provide comprehensive answers to user queries by retrieving and analyzing the top 5 most relevant documents from an internal Confluence knowledge base. The application uses advanced multi-strategy search algorithms, semantic similarity matching, and intelligent fallback mechanisms to deliver accurate, contextually relevant responses.
+An intelligent web application that leverages FastAPI, Streamlit, and the **GitHub Copilot SDK** (`github-copilot-sdk`) to provide comprehensive answers to user queries by retrieving and analyzing the top 5 most relevant documents from an internal Confluence knowledge base. The application uses advanced multi-strategy search algorithms, semantic similarity matching, and intelligent fallback mechanisms to deliver accurate, contextually relevant responses.
 
 ## Prompts Usage
-This project extensively utilizes GitHub Copilot CLI as the primary LLM engine with sophisticated prompt engineering and fallback strategies:
+This project uses the **GitHub Copilot SDK** (`github-copilot-sdk`) as the primary LLM engine with sophisticated prompt engineering and fallback strategies:
 
-### GitHub Copilot CLI Integration
-- **Primary LLM Engine**: Uses `gh copilot` command via subprocess for all text generation tasks
+### GitHub Copilot SDK Integration
+- **Primary LLM Engine**: Uses the `CopilotClient` from `github-copilot-sdk` for all text generation tasks (replaces subprocess-based CLI calls)
 - **Tiered Model Strategy**: Implements intelligent model selection for optimal cost-performance:
   1. **Claude Haiku 4.5** (Primary) - Fast, cost-effective (80% cheaper), excellent for QA tasks ⭐
   2. **Claude Sonnet 4.5** (First Fallback) - More capable for complex reasoning
@@ -39,19 +39,39 @@ The new tiered approach prioritizes **Claude Haiku 4.5** for several reasons:
 - **Response Optimization**: Markdown cleaning and text formatting for better readability
 - **Error Detection**: Automatic detection of unhelpful responses with retry logic
 
-### Prompts Examples Used to Copilot CLI
+### Prompts Examples Used via Copilot SDK
 ```python
-# Summarization Prompt
-system_message = "You are a helpful assistant that provides comprehensive summaries of documents. Provide a clear, structured summary that captures the key points and main themes from the provided documents. Use bullet points and clear formatting."
+from copilot import CopilotClient
 
-# Follow-up Question Prompt  
-system_message = "You are a helpful assistant that answers specific questions based on provided documents. Use only the information from the documents to answer the question accurately and concisely. Provide specific details and examples when available."
+# Initialize the SDK client (manages CLI process lifecycle via JSON-RPC)
+client = CopilotClient()
+await client.start()
+
+# Create a session with model selection
+session = await client.create_session({"model": "claude-haiku-4.5"})
+
+# Summarization Prompt
+response = await session.send_and_wait({
+    "prompt": "DO NOT access any files. SUMMARIZE: {document_content} FOR QUERY: {user_query}"
+})
+print(response.data.content)
+
+# Follow-up Question Prompt
+response = await session.send_and_wait({
+    "prompt": "DO NOT access any files. ANSWER QUERY: {question} USING CONTEXT: {context}"
+})
+print(response.data.content)
+
+session.destroy()
+await client.stop()
 ```
 
 ### Development Benefits
-- **Cost Efficiency**: Uses GitHub Copilot CLI models without requiring additional API subscriptions
-- **Enhanced Privacy**: Local Copilot processing when available
-- **Robust Reliability**: Multi-tier fallback ensures 99.9% response availability
+- **SDK-Based Integration**: Clean Python API via `github-copilot-sdk` — no subprocess hacks or shell escaping
+- **Cost Efficiency**: Uses GitHub Copilot SDK models without requiring additional API subscriptions
+- **Structured Responses**: SDK returns structured data objects (no CLI welcome messages or artifacts to clean)
+- **Session Management**: Automatic CLI process lifecycle, session creation, and cleanup
+- **Robust Reliability**: Multi-tier model fallback ensures 99.9% response availability
 - **GitHub Integration**: Leverages existing GitHub authentication and enterprise tooling
 
 ## Implementation Approach
@@ -835,27 +855,20 @@ EOF
 - Create a new API token
 - Copy the token and add it to your `.env` file
 
-**Setup GitHub Copilot CLI:**
+**Setup GitHub Copilot SDK:**
 
 ```bash
-# Install GitHub CLI (if not already installed)
-# Install following instructions: https://docs.github.com/en/copilot/using-github-copilot/using-github-copilot-in-the-command-line
+# 1. Install the Copilot CLI (required - SDK communicates with CLI via JSON-RPC)
+# Follow: https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli
 
-# Windows: 
-winget install --id GitHub.cli
+# Verify CLI is installed and in PATH:
+copilot --version
 
-# macOS: 
-brew install gh
+# 2. Install the Python SDK
+pip install github-copilot-sdk
 
-# Linux: 
-# See https://cli.github.com/
-
-# Authenticate and install Copilot extension
+# 3. Authenticate (if not already done)
 gh auth login
-gh extension install github/gh-copilot
-
-# Verify installation
-gh copilot --help
 ```
 
 ### 🌐 **Access the Application**
@@ -1044,8 +1057,8 @@ The application uses environment variables for configuration. Key settings inclu
 - `ATLASSIAN_URL`: Your Confluence instance URL
 - `ATLASSIAN_USERNAME`: Your Confluence username/email
 - `ATLASSIAN_API_TOKEN`: Your Atlassian API token
-- `USE_COPILOT_CLI`: Enable/disable GitHub Copilot CLI (default: true)
-- `COPILOT_TIMEOUT`: Timeout for Copilot CLI calls (default: 30 seconds)
+- `USE_COPILOT_SDK`: Enable/disable GitHub Copilot SDK (default: true). Also accepts legacy `USE_COPILOT_CLI`.
+- `COPILOT_TIMEOUT`: Timeout for Copilot SDK calls (default: 30 seconds)
 - `COPILOT_MODEL`: Primary model selection (default: "claude-haiku-4.5")
 
 - `MAX_DOCUMENTS`: Maximum documents to retrieve (default: 5 for summarization, up to 10 displayed in search results)
@@ -1074,13 +1087,14 @@ We welcome contributions! Please follow these guidelines:
 
 ### Common Issues
 
-**GitHub Copilot CLI not working:**
+**GitHub Copilot SDK not working:**
 
+- **Verify CLI installed**: `copilot --version` (SDK requires CLI in PATH)
 - **Quick Diagnosis**: `python diagnose_copilot.py` (comprehensive diagnostic)
 - **Setup Check**: `python check_copilot_setup.py` (basic setup verification)
 - **Auth Issues**: `gh auth refresh` then `gh auth status`
 - **"Explanation not readily available"**: Wait 10-15 minutes (service issue)
-- **Reinstall**: `gh extension install github/gh-copilot --force`
+- **SDK import error**: Run `pip install github-copilot-sdk`
 
 **Confluence connection issues:**
 
@@ -1117,7 +1131,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## Acknowledgments
 
-- **GitHub Copilot**: Primary LLM integration for intelligent responses
+- **GitHub Copilot SDK**: Primary LLM integration via `github-copilot-sdk` Python library
 - **Atlassian Confluence**: Knowledge base platform and API
 - **Streamlit**: Frontend framework for rapid development
 - **FastAPI**: High-performance backend framework
@@ -1159,34 +1173,35 @@ Built with ❤️ using GitHub Copilot, FastAPI, and Streamlit
 
 ## PROMPTS USAGE
 
-This project extensively utilizes GitHub Copilot CLI as the primary LLM engine:
+This project uses the **GitHub Copilot SDK** (`github-copilot-sdk`) as the primary LLM engine:
 
-### GitHub Copilot Integration
+### GitHub Copilot SDK Integration
 
-- **Primary LLM**: Uses `gh copilot explain` command via subprocess for all text generation
-- **Fallback Strategy**: Graceful degradation to basic document extraction if Copilot CLI is unavailable
-- **Command Structure**: Dynamically constructs prompts with system messages for different task types
-- **Error Handling**: Comprehensive error handling with multiple fallback mechanisms
+- **Primary LLM**: Uses `CopilotClient` from `github-copilot-sdk` for all text generation (communicates with CLI via JSON-RPC)
+- **Fallback Strategy**: Graceful degradation to basic document extraction if Copilot SDK/CLI is unavailable
+- **Session Management**: Creates per-request sessions with model selection and automatic cleanup
+- **Error Handling**: Comprehensive error handling with tiered model fallback and session cleanup
 
 ### Copilot Usage Examples
 
-- **Document Summarization**: Copilot generates comprehensive summaries of retrieved Confluence documents
+- **Document Summarization**: Copilot SDK generates comprehensive summaries of retrieved Confluence documents
 - **Follow-up Questions**: Contextual Q&A using document context and user queries
 - **Response Generation**: Natural language responses based on retrieved knowledge base content
 
 ### Development Benefits
 
+- **SDK-Based**: Clean Python API — no subprocess calls or shell escaping needed
 - **Cost Efficiency**: Leverages GitHub Copilot subscription without additional API costs
 - **GitHub Integration**: Leverages existing GitHub authentication and tooling
-- **CLI Flexibility**: Easy to test and debug via command line interface
-- **Local Processing**: Enhanced privacy with local Copilot processing when possible
+- **Structured Responses**: SDK returns clean structured data (no CLI artifacts to parse)
+- **Session Lifecycle**: Automatic CLI process and session management
 
 ## Common Implementation Challenges
 - **API Rate Limits**: Implemented proper error handling and retry mechanisms for Confluence API calls
 - **Document Chunking**: Optimized text splitting for better semantic search results  
 - **Context Management**: Developed efficient context storage for follow-up questions
-- **Copilot CLI Integration**: Handled various Copilot CLI command formats and error scenarios
-- **Fallback Mechanisms**: Created robust fallback chain from Copilot CLI to basic responses
+- **Copilot SDK Integration**: Managed SDK client lifecycle, session creation, and model fallback
+- **Fallback Mechanisms**: Created robust fallback chain from Copilot SDK to basic responses
 - **Security**: Implemented secure credential management and API authentication
 
 ## Testing

@@ -3,7 +3,7 @@ import logging
 from typing import List, Dict, Any
 import requests
 from bs4 import BeautifulSoup
-from langchain.text_splitter import RecursiveCharacterTextSplitter
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 import base64
 import re
 import math

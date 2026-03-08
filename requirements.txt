@@ -2,17 +2,34 @@ fastapi>=0.104.1
 uvicorn>=0.24.0
 streamlit>=1.28.1
 atlassian-python-api>=3.41.0
+jira>=3.5.0  # Official JIRA Python library for API v3 support
 
-# LangChain with 32-bit compatible versions (avoid ormsgpack/langgraph on 32-bit)
-langchain==0.3.27
-langchain-community==0.3.27
+# LangChain ecosystem with Deep Agents support
+langchain>=0.3.27
+langchain-community>=0.3.27
+langchain-core>=0.1.0
+langgraph>=0.2.0  # Required for deep agents state management
+langgraph-checkpoint>=1.0.0  # For state persistence
+
+# LangChain integrations for LLM providers
+langchain-anthropic>=0.1.0  # For Claude models
+langchain-openai>=0.1.0  # For OpenAI/GPT models
 
 beautifulsoup4>=4.12.2
 python-dotenv>=1.0.0
 pydantic>=2.5.0
 requests>=2.31.0
 pytest>=7.4.3
-pandas==2.0.3
+pandas>=2.0.3
+
 # Mandatory ML dependency (64-bit Python recommended)
 sentence-transformers>=2.2.2
+
+# GitHub Copilot SDK (replaces subprocess-based CLI calls)
+github-copilot-sdk
+
+# Additional dependencies for agents
+python-multipart>=0.0.6
+aiofiles>=23.2.1
+
 # Note: This project requires 64-bit Python for full feature set (Streamlit + sentence-transformers)
